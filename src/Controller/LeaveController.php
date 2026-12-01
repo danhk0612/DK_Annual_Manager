@@ -200,9 +200,6 @@ final class LeaveController
                 }
             }
 
-            if ($this->requests->hasOpenDays((int) $subject['id'], $leaveDates)) {
-                return $this->redirectError('이미 신청 중이거나 승인된 날짜가 포함되어 있습니다.', $returnTo);
-            }
         }
 
         $dailyAmount = (float) $leaveType['default_amount'];
@@ -249,7 +246,11 @@ final class LeaveController
             $reason,
             $leaveDates,
             $dailyAmount,
+            allowOverlap: $isAdminProxy,
         );
+        if ($requestId === null) {
+            return $this->redirectError('이미 신청 중이거나 승인된 날짜가 포함되어 있습니다.', $returnTo);
+        }
 
         $this->audit->record((int) $actor['id'], 'leave.request_created', 'leave_request', $requestId, [
             'user_id' => (int) $subject['id'],

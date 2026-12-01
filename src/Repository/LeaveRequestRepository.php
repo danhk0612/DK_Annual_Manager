@@ -21,10 +21,20 @@ final class LeaveRequestRepository extends AbstractRepository
         ?string $reason,
         array $leaveDates,
         float $dailyAmount,
-    ): int {
+        bool $allowOverlap = false,
+    ): ?int {
         $this->pdo->beginTransaction();
 
         try {
+            // Serialize submissions for one employee before taking the first read snapshot.
+            $lock = $this->pdo->prepare('SELECT id FROM users WHERE id = ? FOR UPDATE');
+            $lock->execute([$userId]);
+            $lock->closeCursor();
+            if (!$allowOverlap && $this->hasOpenDays($userId, $leaveDates)) {
+                $this->pdo->rollBack();
+                return null;
+            }
+
             $statement = $this->pdo->prepare(
                 'INSERT INTO leave_requests '
                 . '(user_id, leave_type_id, start_date, end_date, requested_amount, half_day_period, reason, status) '

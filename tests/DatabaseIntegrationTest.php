@@ -67,6 +67,48 @@ PHP);
         self::assertSame([], $runner->pending());
     }
 
+    public function testConcurrentLeaveRequestsKeepOneEntryUnlessOverlapIsExplicit(): void
+    {
+        $this->pdo->exec("INSERT INTO users (name, role, status) VALUES ('직원', 'user', 'active')");
+        $userId = (int) $this->pdo->lastInsertId();
+        $typeId = (int) $this->pdo->query("SELECT id FROM leave_types WHERE code = 'V'")->fetchColumn();
+        $worker = <<<'PHP'
+require 'vendor/autoload.php';
+$db = new PDO(getenv('DK_TEST_DB_DSN'), getenv('DK_TEST_DB_USER'), getenv('DK_TEST_DB_PASSWORD'));
+$requests = new DKAnnual\Repository\LeaveRequestRepository($db);
+echo "ready\n";
+fgets(STDIN);
+$id = $requests->create((int) $argv[1], (int) $argv[2], '2026-12-01', '2026-12-01', 1, null, null, ['2026-12-01'], 1);
+echo $id === null ? 'overlap' : 'created';
+PHP;
+        $workers = [];
+        foreach ([1, 2] as $unused) {
+            $process = proc_open([PHP_BINARY, '-r', $worker, (string) $userId, (string) $typeId],
+                [['pipe','r'], ['pipe','w'], STDERR], $pipes, dirname(__DIR__));
+            self::assertIsResource($process);
+            $workers[] = [$process, $pipes];
+        }
+        foreach ($workers as [, $pipes]) {
+            self::assertSame("ready\n", fgets($pipes[1]));
+        }
+        foreach ($workers as [, $pipes]) {
+            fwrite($pipes[0], "\n");
+            fclose($pipes[0]);
+        }
+        $results = [];
+        foreach ($workers as [$process, $pipes]) {
+            $results[] = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            self::assertSame(0, proc_close($process));
+        }
+        sort($results);
+        self::assertSame(['created', 'overlap'], $results);
+        self::assertSame(1, (int) $this->pdo->query('SELECT COUNT(*) FROM leave_request_days')->fetchColumn());
+        $requests = new LeaveRequestRepository($this->pdo);
+        self::assertNotNull($requests->create($userId, $typeId, '2026-12-01', '2026-12-01', 1, null, null,
+            ['2026-12-01'], 1, allowOverlap: true));
+    }
+
     public function testMigrationsAreRepeatableOnLatestSchema(): void
     {
         $this->pdo->exec('DELETE FROM schema_migrations');
